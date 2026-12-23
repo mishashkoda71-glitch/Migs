@@ -33,6 +33,7 @@ class MainActivity : ComponentActivity() {
                 var isRegister by remember { mutableStateOf(true) }
                 var token by remember { mutableStateOf<String?>(null) }
                 var currentUsername by remember { mutableStateOf("") }
+                var currentUserId by remember { mutableStateOf<String?>(null) }
                 var authBusy by remember { mutableStateOf(false) }
                 var authMessage by remember { mutableStateOf("Создай аккаунт Migs или войди в существующий.") }
                 var selectedTab by remember { mutableStateOf(MigsTab.CHATS) }
@@ -71,6 +72,7 @@ class MainActivity : ComponentActivity() {
                                             else api.login(username.trim(), password)
                                         token = session.accessToken
                                         currentUsername = session.username
+                                        currentUserId = session.userId
                                         password = ""
                                         selectedTab = MigsTab.CHATS
                                         chats = api.listConversations(session.accessToken)
@@ -133,7 +135,7 @@ class MainActivity : ComponentActivity() {
                             when {
                                 activeChat != null -> RemoteConversationScreen(
                                     modifier = Modifier.padding(padding), messages = messages,
-                                    myUserId = null, busy = busy, error = chatError,
+                                    myUserId = currentUserId, busy = busy, error = chatError,
                                     onSend = { body ->
                                         scope.launch {
                                             busy = true
@@ -161,7 +163,7 @@ class MainActivity : ComponentActivity() {
                                 else -> ProfileScreen(
                                     Modifier.padding(padding), currentUsername,
                                     onSignOut = {
-                                        token = null; currentUsername = ""; chats = emptyList()
+                                        token = null; currentUsername = ""; currentUserId = null; chats = emptyList()
                                         messages = emptyList(); selectedChat = null
                                         password = ""; username = ""; isRegister = false
                                     }
@@ -188,10 +190,9 @@ class MainActivity : ComponentActivity() {
                                             busy = true
                                             try {
                                                 val id = api.createDirectConversation(token!!, newChatName.trim())
-                                                refreshChats()
-                                                val chat = chats.firstOrNull { it.id == id }
-                                                    ?: api.listConversations(token!!).first { it.id == id }
-                                                chats = api.listConversations(token!!)
+                                                val refreshed = api.listConversations(token!!)
+                                                chats = refreshed
+                                                val chat = refreshed.first { it.id == id }
                                                 selectedChat = chat
                                                 messages = api.getMessages(token!!, id)
                                                 showNewChat = false; newChatName = ""; chatError = ""

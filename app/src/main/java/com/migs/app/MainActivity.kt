@@ -20,6 +20,7 @@ private enum class MigsTab(val label: String, val mark: String) {
     PROFILE("Профиль", "●")
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

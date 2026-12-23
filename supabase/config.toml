@@ -1,0 +1,4 @@
+project_id = "migs"
+
+[functions.migs-api]
+verify_jwt = false

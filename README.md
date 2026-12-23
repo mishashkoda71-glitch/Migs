@@ -19,7 +19,7 @@ The Android app is built by GitHub Actions. Open **Actions → Android CI** to i
 - Local chat history persisted on the device.
 
 ## Architecture and roadmap
-- Draft provider-neutral backend API and data model: [docs/backend-contract.md](docs/backend-contract.md).
+- Supabase Edge Function backend and PostgreSQL schema: [docs/SUPABASE_SETUP.md](docs/SUPABASE_SETUP.md).
 - Delivery plan and implementation status: [docs/ROADMAP.md](docs/ROADMAP.md).
 - The backend contract is documentation only; no server is deployed or connected yet.
 

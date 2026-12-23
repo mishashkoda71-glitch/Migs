@@ -9,12 +9,14 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.UUID
 
-/** HTTP client for the Migs Supabase Edge Function. The publishable key is public. */
 class MigsApi(
     private val baseUrl: String = BuildConfig.MIGS_SUPABASE_URL.trimEnd('/'),
     private val publishableKey: String = BuildConfig.MIGS_SUPABASE_PUBLISHABLE_KEY
 ) {
     data class Session(val userId: String, val username: String, val accessToken: String, val expiresIn: Long)
+    data class RemoteConversation(
+        val id: String, val peerUsername: String, val lastMessage: String, val lastMessageAt: String?
+    )
     data class RemoteMessage(
         val id: String, val conversationId: String, val senderId: String,
         val text: String, val createdAt: String
@@ -31,6 +33,17 @@ class MigsApi(
     }
 
     suspend fun me(token: String) = request("GET", "me", null, token)
+
+    suspend fun listConversations(token: String): List<RemoteConversation> {
+        val items = request("GET", "conversations", null, token).optJSONArray("items") ?: JSONArray()
+        return (0 until items.length()).map { i ->
+            val item = items.getJSONObject(i)
+            RemoteConversation(
+                item.getString("id"), item.getString("peerUsername"),
+                item.optString("lastMessage"), item.optString("lastMessageAt").takeIf { it.isNotBlank() }
+            )
+        }
+    }
 
     suspend fun createDirectConversation(token: String, username: String): String =
         request("POST", "conversations/direct", JSONObject().put("username", username), token)

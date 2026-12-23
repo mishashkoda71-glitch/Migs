@@ -123,6 +123,38 @@ Deno.serve(async (req: Request) => {
       return response(200, { user: data });
     }
 
+    if (method === "GET" && path === "/conversations") {
+      const { data: memberships, error: membershipError } = await supabase.from("conversation_members")
+        .select("conversation_id").eq("user_id", userId);
+      if (membershipError) throw membershipError;
+      const items = [];
+      for (const membership of memberships || []) {
+        const { data: members, error: membersError } = await supabase.from("conversation_members")
+          .select("user_id").eq("conversation_id", membership.conversation_id);
+        if (membersError) throw membersError;
+        const peerId = (members || []).find(member => member.user_id !== userId)?.user_id;
+        if (!peerId) continue;
+        const { data: peer, error: peerError } = await supabase.from("profiles")
+          .select("username").eq("id", peerId).single();
+        if (peerError) throw peerError;
+        const { data: last, error: lastError } = await supabase.from("messages")
+          .select("body, created_at").eq("conversation_id", membership.conversation_id)
+          .order("created_at", { ascending: false }).limit(1).maybeSingle();
+        if (lastError) throw lastError;
+        const { data: conversation, error: conversationError } = await supabase.from("conversations")
+          .select("created_at").eq("id", membership.conversation_id).single();
+        if (conversationError) throw conversationError;
+        items.push({
+          id: membership.conversation_id,
+          peerUsername: peer.username,
+          lastMessage: last?.body || "",
+          lastMessageAt: last?.created_at || conversation.created_at
+        });
+      }
+      items.sort((a, b) => String(b.lastMessageAt).localeCompare(String(a.lastMessageAt)));
+      return response(200, { items });
+    }
+
     if (method === "POST" && path === "/conversations/direct") {
       const body = await readJson(req);
       const targetName = normalizeUsername(body.username);

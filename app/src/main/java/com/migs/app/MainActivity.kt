@@ -6,17 +6,15 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import kotlinx.coroutines.launch
 
 private enum class MigsTab(val label: String, val mark: String) {
     CHATS("Чаты", "✉"), CALLS("Звонки", "☎"), PROFILE("Профиль", "●")
@@ -26,146 +24,180 @@ private enum class MigsTab(val label: String, val mark: String) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val vault = AccountVault(this)
-        val chatStore = ChatStore(this)
+        val api = MigsApi()
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
+                val scope = rememberCoroutineScope()
                 var username by remember { mutableStateOf("") }
                 var password by remember { mutableStateOf("") }
-                var authMessage by remember { mutableStateOf("Личный мессенджер начинается здесь.") }
-                var loggedIn by remember { mutableStateOf(false) }
+                var isRegister by remember { mutableStateOf(true) }
+                var token by remember { mutableStateOf<String?>(null) }
+                var currentUsername by remember { mutableStateOf("") }
+                var authBusy by remember { mutableStateOf(false) }
+                var authMessage by remember { mutableStateOf("Создай аккаунт Migs или войди в существующий.") }
                 var selectedTab by remember { mutableStateOf(MigsTab.CHATS) }
-                var chats by remember { mutableStateOf(chatStore.load()) }
-                var selectedChatId by remember { mutableStateOf<String?>(null) }
+                var chats by remember { mutableStateOf(emptyList<MigsApi.RemoteConversation>()) }
+                var messages by remember { mutableStateOf(emptyList<MigsApi.RemoteMessage>()) }
+                var selectedChat by remember { mutableStateOf<MigsApi.RemoteConversation?>(null) }
                 var showNewChat by remember { mutableStateOf(false) }
                 var newChatName by remember { mutableStateOf("") }
                 var chatError by remember { mutableStateOf("") }
+                var busy by remember { mutableStateOf(false) }
+
+                suspend fun refreshChats() {
+                    val session = token ?: return
+                    chats = api.listConversations(session)
+                }
+                suspend fun openChat(chat: MigsApi.RemoteConversation) {
+                    selectedChat = chat
+                    chatError = ""
+                    try { messages = api.getMessages(token!!, chat.id) }
+                    catch (e: Exception) { chatError = e.message ?: "Не удалось загрузить сообщения." }
+                }
 
                 Surface(Modifier.fillMaxSize()) {
-                    if (!loggedIn) {
+                    if (token == null) {
                         AuthScreen(
-                            username, { username = it }, password, { password = it },
-                            vault.hasAccount(), authMessage,
+                            username = username, onUsernameChange = { username = it },
+                            password = password, onPasswordChange = { password = it },
+                            isRegister = isRegister, onModeChange = { isRegister = it },
+                            busy = authBusy, message = authMessage,
                             onSubmit = {
-                                try {
-                                    if (vault.hasAccount()) {
-                                        loggedIn = vault.authenticate(username, password.toCharArray())
-                                        authMessage = if (loggedIn) "Вход выполнен." else "Неверный логин или пароль."
-                                    } else {
-                                        vault.create(username, password.toCharArray())
-                                        loggedIn = true
-                                        authMessage = "Аккаунт создан на этом устройстве."
-                                    }
-                                    password = ""
-                                } catch (e: Exception) {
-                                    password = ""
-                                    authMessage = e.message ?: "Не удалось открыть хранилище аккаунта."
+                                scope.launch {
+                                    authBusy = true
+                                    authMessage = "Подключаемся к Migs..."
+                                    try {
+                                        val session = if (isRegister) api.register(username.trim(), password)
+                                            else api.login(username.trim(), password)
+                                        token = session.accessToken
+                                        currentUsername = session.username
+                                        password = ""
+                                        selectedTab = MigsTab.CHATS
+                                        chats = api.listConversations(session.accessToken)
+                                        authMessage = ""
+                                    } catch (e: Exception) {
+                                        authMessage = e.message ?: "Не удалось подключиться к серверу."
+                                    } finally { authBusy = false }
                                 }
                             }
                         )
                     } else {
-                        val activeChat = chats.firstOrNull { it.id == selectedChatId }
+                        val activeChat = selectedChat
                         Scaffold(
                             topBar = {
                                 TopAppBar(
                                     title = {
                                         Column {
-                                            Text(activeChat?.title ?: "Migs")
+                                            Text(activeChat?.peerUsername ?: "Migs")
                                             Text(
-                                                if (activeChat != null) "Локальная переписка" else selectedTab.label,
+                                                if (activeChat != null) "Сетевой диалог" else selectedTab.label,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                     },
                                     navigationIcon = {
-                                        if (activeChat != null) {
-                                            TextButton(onClick = { selectedChatId = null }) { Text("Назад") }
-                                        }
+                                        if (activeChat != null) TextButton(onClick = {
+                                            selectedChat = null; messages = emptyList(); chatError = ""
+                                        }) { Text("Назад") }
                                     },
                                     actions = {
-                                        if (selectedTab == MigsTab.CHATS && activeChat == null) {
+                                        if (activeChat == null && selectedTab == MigsTab.CHATS) {
+                                            TextButton(onClick = {
+                                                scope.launch {
+                                                    busy = true
+                                                    try { refreshChats(); chatError = "" }
+                                                    catch (e: Exception) { chatError = e.message ?: "Ошибка обновления." }
+                                                    finally { busy = false }
+                                                }
+                                            }) { Text("Обновить") }
                                             TextButton(onClick = { showNewChat = true }) { Text("＋ Чат") }
+                                        } else if (activeChat != null) {
+                                            TextButton(onClick = { scope.launch { openChat(activeChat) } }) { Text("↻") }
                                         }
                                     }
                                 )
                             },
                             bottomBar = {
-                                if (activeChat == null) {
-                                    NavigationBar {
-                                        MigsTab.entries.forEach { tab ->
-                                            NavigationBarItem(
-                                                selected = selectedTab == tab,
-                                                onClick = { selectedTab = tab },
-                                                icon = { Text(tab.mark) },
-                                                label = { Text(tab.label) }
-                                            )
-                                        }
+                                if (activeChat == null) NavigationBar {
+                                    MigsTab.entries.forEach { tab ->
+                                        NavigationBarItem(
+                                            selected = selectedTab == tab,
+                                            onClick = { selectedTab = tab },
+                                            icon = { Text(tab.mark) }, label = { Text(tab.label) }
+                                        )
                                     }
                                 }
                             }
                         ) { padding ->
-                            if (activeChat != null) {
-                                ChatConversation(
-                                    modifier = Modifier.padding(padding),
-                                    chat = activeChat,
-                                    onSend = { text ->
-                                        try {
-                                            chats = chatStore.send(activeChat.id, text)
-                                            chatError = ""
-                                        } catch (e: Exception) {
-                                            chatError = e.message ?: "Ошибка сохранения."
+                            when {
+                                activeChat != null -> RemoteConversationScreen(
+                                    modifier = Modifier.padding(padding), messages = messages,
+                                    myUserId = null, busy = busy, error = chatError,
+                                    onSend = { body ->
+                                        scope.launch {
+                                            busy = true
+                                            try {
+                                                api.sendMessage(token!!, activeChat.id, body)
+                                                messages = api.getMessages(token!!, activeChat.id)
+                                                refreshChats()
+                                                chatError = ""
+                                            } catch (e: Exception) {
+                                                chatError = e.message ?: "Не удалось отправить сообщение."
+                                            } finally { busy = false }
                                         }
-                                    },
-                                    error = chatError
+                                    }
                                 )
-                            } else {
-                                when (selectedTab) {
-                                    MigsTab.CHATS -> ChatList(
-                                        modifier = Modifier.padding(padding),
-                                        chats = chats,
-                                        onOpen = { selectedChatId = it.id },
-                                        onCreate = { showNewChat = true }
-                                    )
-                                    MigsTab.CALLS -> EmptySection(
-                                        Modifier.padding(padding), "Звонки",
-                                        "Голосовые и видеозвонки пока не подключены."
-                                    )
-                                    MigsTab.PROFILE -> ProfileScreen(
-                                        Modifier.padding(padding), username,
-                                        onSignOut = { loggedIn = false; selectedTab = MigsTab.CHATS }
-                                    )
-                                }
+                                selectedTab == MigsTab.CHATS -> RemoteChatList(
+                                    modifier = Modifier.padding(padding), chats = chats,
+                                    error = chatError, busy = busy,
+                                    onOpen = { chat -> scope.launch { openChat(chat) } },
+                                    onCreate = { showNewChat = true }
+                                )
+                                selectedTab == MigsTab.CALLS -> EmptySection(
+                                    Modifier.padding(padding), "Звонки",
+                                    "Голосовые и видеозвонки пока не подключены."
+                                )
+                                else -> ProfileScreen(
+                                    Modifier.padding(padding), currentUsername,
+                                    onSignOut = {
+                                        token = null; currentUsername = ""; chats = emptyList()
+                                        messages = emptyList(); selectedChat = null
+                                        password = ""; username = ""; isRegister = false
+                                    }
+                                )
                             }
                         }
 
                         if (showNewChat) {
                             AlertDialog(
                                 onDismissRequest = { showNewChat = false; newChatName = ""; chatError = "" },
-                                title = { Text("Новый чат") },
+                                title = { Text("Новый диалог") },
                                 text = {
                                     Column {
                                         OutlinedTextField(
-                                            value = newChatName,
-                                            onValueChange = { newChatName = it },
-                                            label = { Text("Имя собеседника") },
-                                            singleLine = true
+                                            value = newChatName, onValueChange = { newChatName = it },
+                                            label = { Text("Логин собеседника") }, singleLine = true
                                         )
-                                        if (chatError.isNotBlank()) {
-                                            Text(chatError, color = MaterialTheme.colorScheme.error)
-                                        }
+                                        if (chatError.isNotBlank()) Text(chatError, color = MaterialTheme.colorScheme.error)
                                     }
                                 },
                                 confirmButton = {
-                                    TextButton(onClick = {
-                                        try {
-                                            chats = chatStore.createChat(newChatName)
-                                            selectedChatId = chats.first().id
-                                            showNewChat = false
-                                            newChatName = ""
-                                            chatError = ""
-                                        } catch (e: Exception) {
-                                            chatError = e.message ?: "Не удалось создать чат."
+                                    TextButton(enabled = !busy, onClick = {
+                                        scope.launch {
+                                            busy = true
+                                            try {
+                                                val id = api.createDirectConversation(token!!, newChatName.trim())
+                                                refreshChats()
+                                                val chat = chats.firstOrNull { it.id == id }
+                                                    ?: api.listConversations(token!!).first { it.id == id }
+                                                chats = api.listConversations(token!!)
+                                                selectedChat = chat
+                                                messages = api.getMessages(token!!, id)
+                                                showNewChat = false; newChatName = ""; chatError = ""
+                                            } catch (e: Exception) {
+                                                chatError = e.message ?: "Не удалось создать диалог."
+                                            } finally { busy = false }
                                         }
                                     }) { Text("Создать") }
                                 },
@@ -187,93 +219,102 @@ class MainActivity : ComponentActivity() {
 private fun AuthScreen(
     username: String, onUsernameChange: (String) -> Unit,
     password: String, onPasswordChange: (String) -> Unit,
-    hasAccount: Boolean, message: String, onSubmit: () -> Unit
+    isRegister: Boolean, onModeChange: (Boolean) -> Unit,
+    busy: Boolean, message: String, onSubmit: () -> Unit
 ) {
     Column(
         Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
+        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text("Migs", style = MaterialTheme.typography.displayLarge, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(8.dp))
-        Text(if (hasAccount) "Вход на этом устройстве" else "Создание локального аккаунта")
+        Text(if (isRegister) "Создание аккаунта" else "Вход в аккаунт")
         Spacer(Modifier.height(24.dp))
-        OutlinedTextField(username, onUsernameChange, label = { Text("Логин") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(username, onUsernameChange, label = { Text("Логин (3–24 символа)") },
+            singleLine = true, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-            password, onPasswordChange, label = { Text("Пароль") }, singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
+        OutlinedTextField(password, onPasswordChange, label = { Text("Пароль (от 8 символов)") },
+            singleLine = true, visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            modifier = Modifier.fillMaxWidth()
-        )
+            modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(16.dp))
-        Button(onClick = onSubmit, modifier = Modifier.fillMaxWidth(), enabled = username.isNotBlank() && password.isNotEmpty()) {
-            Text(if (hasAccount) "Войти" else "Создать аккаунт")
+        Button(onClick = onSubmit, enabled = !busy && username.isNotBlank() && password.length >= 8,
+            modifier = Modifier.fillMaxWidth()) {
+            Text(if (busy) "Подключение..." else if (isRegister) "Зарегистрироваться" else "Войти")
         }
+        TextButton(onClick = { onModeChange(!isRegister) }, enabled = !busy) {
+            Text(if (isRegister) "Уже есть аккаунт? Войти" else "Нет аккаунта? Регистрация")
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
         Spacer(Modifier.height(16.dp))
-        Text(message, style = MaterialTheme.typography.bodyMedium)
-        Spacer(Modifier.height(20.dp))
-        Text("Прототип · переписки пока хранятся только на этом устройстве.",
+        Text("Аккаунт Migs работает через сервер и доступен с разных устройств.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
-private fun ChatList(modifier: Modifier, chats: List<LocalChat>, onOpen: (LocalChat) -> Unit, onCreate: () -> Unit) {
-    if (chats.isEmpty()) {
-        Column(
-            modifier.fillMaxSize().padding(28.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text("Пока нет чатов", style = MaterialTheme.typography.headlineSmall)
-            Spacer(Modifier.height(8.dp))
-            Text("Создай первый чат. Пока сообщения сохраняются локально на этом устройстве.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(16.dp))
-            Button(onClick = onCreate) { Text("Создать чат") }
-        }
-    } else {
-        LazyColumn(modifier.fillMaxSize()) {
-            items(chats, key = { it.id }) { chat ->
-                ListItem(
-                    headlineContent = { Text(chat.title) },
-                    supportingContent = { Text(chat.messages.lastOrNull()?.text ?: "Нет сообщений") },
-                    leadingContent = { Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.secondaryContainer) {
-                        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                            Text(chat.title.take(1).uppercase(), style = MaterialTheme.typography.titleLarge)
-                        }
-                    } },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                HorizontalDivider()
-                TextButton(onClick = { onOpen(chat) }, modifier = Modifier.fillMaxWidth()) { Text("Открыть чат") }
+private fun RemoteChatList(
+    modifier: Modifier, chats: List<MigsApi.RemoteConversation>, error: String,
+    busy: Boolean, onOpen: (MigsApi.RemoteConversation) -> Unit, onCreate: () -> Unit
+) {
+    Column(modifier.fillMaxSize()) {
+        if (error.isNotBlank()) Text(error, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error)
+        if (chats.isEmpty()) {
+            Column(Modifier.fillMaxSize().padding(28.dp), verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(if (busy) "Загрузка..." else "Пока нет диалогов", style = MaterialTheme.typography.headlineSmall)
+                Spacer(Modifier.height(8.dp))
+                Text("Создай диалог по логину другого пользователя Migs.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(16.dp))
+                Button(onClick = onCreate) { Text("Новый диалог") }
+            }
+        } else {
+            LazyColumn {
+                items(chats, key = { it.id }) { chat ->
+                    ListItem(
+                        headlineContent = { Text(chat.peerUsername) },
+                        supportingContent = { Text(chat.lastMessage.ifBlank { "Начните общение" }, maxLines = 1) },
+                        leadingContent = {
+                            Surface(shape = MaterialTheme.shapes.large,
+                                color = MaterialTheme.colorScheme.secondaryContainer) {
+                                Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                                    Text(chat.peerUsername.take(1).uppercase(), style = MaterialTheme.typography.titleLarge)
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    HorizontalDivider()
+                    TextButton(onClick = { onOpen(chat) }, modifier = Modifier.fillMaxWidth()) { Text("Открыть") }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ChatConversation(modifier: Modifier, chat: LocalChat, onSend: (String) -> Unit, error: String) {
-    var draft by remember(chat.id) { mutableStateOf("") }
+private fun RemoteConversationScreen(
+    modifier: Modifier, messages: List<MigsApi.RemoteMessage>, myUserId: String?,
+    busy: Boolean, error: String, onSend: (String) -> Unit
+) {
+    var draft by remember { mutableStateOf("") }
     Column(modifier.fillMaxSize().padding(12.dp)) {
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), reverseLayout = false) {
-            items(chat.messages, key = { it.id }) { message ->
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    horizontalArrangement = if (message.mine) Arrangement.End else Arrangement.Start
-                ) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            items(messages, key = { it.id }) { message ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = if (myUserId != null && message.senderId == myUserId)
+                        Arrangement.End else Arrangement.Start) {
                     Surface(
-                        color = if (message.mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = MaterialTheme.shapes.large
                     ) {
                         Column(Modifier.widthIn(max = 300.dp).padding(horizontal = 14.dp, vertical = 10.dp)) {
-                            Text(message.text, color = MaterialTheme.colorScheme.onSurface)
-                            Text(
-                                SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(message.createdAt)),
+                            Text(message.text)
+                            Text(message.createdAt.replace("T", " ").take(16),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -281,24 +322,26 @@ private fun ChatConversation(modifier: Modifier, chat: LocalChat, onSend: (Strin
         }
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
         Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = draft, onValueChange = { draft = it },
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("Сообщение") },
-                maxLines = 4
-            )
+            OutlinedTextField(value = draft, onValueChange = { draft = it },
+                modifier = Modifier.weight(1f), placeholder = { Text("Сообщение") }, maxLines = 4)
             Spacer(Modifier.width(8.dp))
-            Button(onClick = { onSend(draft); draft = "" }, enabled = draft.isNotBlank()) { Text("➤") }
+            Button(enabled = draft.isNotBlank() && !busy, onClick = {
+                val text = draft.trim()
+                draft = ""
+                onSend(text)
+            }) { Text("➤") }
         }
     }
 }
 
 @Composable
 private fun EmptySection(modifier: Modifier = Modifier, title: String, description: String) {
-    Column(modifier.fillMaxSize().padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(modifier.fillMaxSize().padding(28.dp), verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally) {
         Text(title, style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(12.dp))
-        Text(description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(description, style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -307,10 +350,8 @@ private fun ProfileScreen(modifier: Modifier = Modifier, username: String, onSig
     Column(modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Профиль", style = MaterialTheme.typography.headlineMedium)
         Text("Логин: $username", style = MaterialTheme.typography.bodyLarge)
-        Text(
-            "Аккаунт и локальные переписки хранятся на этом устройстве. Для синхронизации между пользователями потребуется сервер.",
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Text("Аккаунт и переписки хранятся на сервере Migs. Сессия действует до семи дней; после выхода потребуется войти снова.",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         OutlinedButton(onClick = onSignOut) { Text("Выйти") }
     }
 }

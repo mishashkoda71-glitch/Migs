@@ -18,6 +18,11 @@ The Android app is built by GitHub Actions. Open **Actions → Android CI** to i
 - Chat list, create-chat flow, conversation screen, and text message composer.
 - Local chat history persisted on the device.
 
+## Architecture and roadmap
+- Draft provider-neutral backend API and data model: [docs/backend-contract.md](docs/backend-contract.md).
+- Delivery plan and implementation status: [docs/ROADMAP.md](docs/ROADMAP.md).
+- The backend contract is documentation only; no server is deployed or connected yet.
+
 ## Not implemented yet
 - No network message delivery or multi-device sync.
 - No remote account registration or password recovery.

@@ -6,30 +6,25 @@ Migs is an Android-first messenger project.
 - GitHub-only development workflow; no Android Studio requirement.
 - Zero-budget-first: use free/open-source tooling and free tiers where practical.
 - Account secrets stay on-device in an encrypted private file; Android Keystore protects the encryption key.
-- The server, when introduced, will handle message delivery and public account identifiers, not store the user's plaintext password.
+- The server handles account identity and message delivery. Android uses only the public Supabase publishable key; server-only secrets stay in Edge Function secrets.
 
 ## Build
 The Android app is built by GitHub Actions. Open **Actions → Android CI** to inspect builds. A successful run publishes the debug APK as the `Migs-debug-apk` artifact.
 
-## Current prototype
-- Local account creation and sign-in on one device.
-- Password verifier (not the raw password) stored in an AES-GCM encrypted app-private file.
-- Android Keystore-backed encryption key.
-- Chat list, create-chat flow, conversation screen, and text message composer.
-- Local chat history persisted on the device.
+## Current implementation
+- Local account vault remains available as the existing on-device prototype.
+- Supabase project URL and publishable key are configured in the Android build.
+- Android INTERNET permission and an HTTP client for the Migs Edge Function are added.
+- API client supports remote register/login, profile lookup, direct conversation creation, text send, and message fetch.
+- The UI is not switched to remote accounts/chats yet; that happens after the database migration and Edge Function are deployed and tested.
 
-## Architecture and roadmap
-- Supabase Edge Function backend and PostgreSQL schema: [docs/SUPABASE_SETUP.md](docs/SUPABASE_SETUP.md).
-- Delivery plan and implementation status: [docs/ROADMAP.md](docs/ROADMAP.md).
-- The backend contract is documentation only; no server is deployed or connected yet.
+## Backend setup
+See [docs/SUPABASE_SETUP.md](docs/SUPABASE_SETUP.md). Apply the SQL migration and deploy the `migs-api` Edge Function before expecting remote requests to succeed.
 
 ## Not implemented yet
-- No network message delivery or multi-device sync.
-- No remote account registration or password recovery.
-- No groups, channels, media/file sharing, push notifications, or calls.
-- No YouTube/TikTok ownership verification.
-
-The current chats are a local UI/storage prototype. Messages created on one device are not sent to another person. A real multi-user messenger needs a backend for account identity, message routing, storage, and abuse prevention. Voice/video calls additionally need signalling and suitable connectivity infrastructure.
+- UI integration with remote accounts and conversations.
+- End-to-end encryption, groups, channels, attachments, push notifications, and calls.
+- YouTube/TikTok ownership verification.
 
 ## Security notes
-The app stores a username and salted password verifier (not the raw password) in an encrypted file under app-private storage. The AES key is generated in Android Keystore and is not stored in the repository. Rooted or compromised devices cannot be guaranteed secure. A lost device or deleted app data currently means the local account and local chat history cannot be recovered.
+The publishable key is designed for client use and is not a secret. Never put the Supabase service-role key, database password, or `MIGS_TOKEN_SECRET` in the Android app or public repository. The backend is an initial foundation, not production-ready: rate limiting, abuse controls, token refresh/revocation, account deletion, monitoring, and a reviewed recovery flow remain necessary.

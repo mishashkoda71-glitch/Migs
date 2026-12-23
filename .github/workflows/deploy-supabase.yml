@@ -1,0 +1,44 @@
+name: Deploy Migs Supabase backend
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      MIGS_TOKEN_SECRET: ${{ secrets.MIGS_TOKEN_SECRET }}
+      SUPABASE_PROJECT_REF: drfrshxsnvscalchpbrz
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check deployment secrets
+        shell: bash
+        run: |
+          test -n "$SUPABASE_ACCESS_TOKEN" || { echo "Missing SUPABASE_ACCESS_TOKEN"; exit 1; }
+          test -n "$SUPABASE_DB_PASSWORD" || { echo "Missing SUPABASE_DB_PASSWORD"; exit 1; }
+          test -n "$MIGS_TOKEN_SECRET" || { echo "Missing MIGS_TOKEN_SECRET"; exit 1; }
+          test "${#MIGS_TOKEN_SECRET}" -ge 32 || { echo "MIGS_TOKEN_SECRET must be at least 32 characters"; exit 1; }
+
+      - name: Install Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Link Supabase project
+        run: supabase link --project-ref "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
+
+      - name: Apply database migrations
+        run: supabase db push --linked
+
+      - name: Configure Edge Function secret
+        run: supabase secrets set --project-ref "$SUPABASE_PROJECT_REF" "MIGS_TOKEN_SECRET=$MIGS_TOKEN_SECRET"
+
+      - name: Deploy Migs API
+        run: supabase functions deploy migs-api --project-ref "$SUPABASE_PROJECT_REF" --no-verify-jwt
